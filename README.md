@@ -9,7 +9,7 @@ beserta rekening/QRIS pembayar. Status pembayaran dicatat manual: *Belum bayar â
 
 ## Fitur
 
-- Daftar/masuk dengan email (Supabase Auth).
+- Langsung pakai tanpa login: cukup isi nama (akun anonim Supabase Auth). Masuk dengan email tetap tersedia.
 - Kelompok + undangan lewat tautan atau kode.
 - Kegiatan berisi banyak transaksi; **tiap transaksi punya pembayar sendiri**.
 - Mode split: **bagi rata**, **per item**, dan **porsi manual** (bobot 2:1:1, persen 50:30:20, atau nominal).
@@ -18,6 +18,9 @@ beserta rekening/QRIS pembayar. Status pembayaran dicatat manual: *Belum bayar â
 - Preview tagihan per orang secara langsung saat mengisi form.
 - Rekening bank/e-wallet dan gambar QRIS (bucket privat + signed URL).
 - Lapor transfer, konfirmasi lunas, tolak, dan batalkan konfirmasi â€” semua tercatat di log audit.
+- **Bayar bersih (saling potong)** per kegiatan: jika Budi berutang Rp35.000 ke Andi dan Andi berutang
+  Rp15.000 ke Budi, Budi cukup transfer Rp20.000. Setelah Andi mengonfirmasi, semua tagihan terkait lunas
+  sekaligus. Tagihan per transaksi tetap bisa dibayar satu per satu.
 - Edit transaksi final menghitung ulang bagian & tagihan secara atomik; tagihan yang nominalnya berubah
   direset ke *Belum bayar* dengan jejak audit.
 - Tampilan mobile-first (navigasi bawah di HP, sidebar di desktop) dan bisa dipasang ke layar utama (PWA).
@@ -64,6 +67,9 @@ Prasyarat: Node.js LTS (â‰¥ 20), akun Supabase (gratis).
    Setelah itu jalankan juga
    [`supabase/migrations/20261228000100_grants.sql`](supabase/migrations/20261228000100_grants.sql)
    (hak akses tabel untuk role `authenticated`). Tanpa file ini, query gagal dengan error `42501 permission denied`.
+   Lalu jalankan
+   [`supabase/migrations/20261229000000_net_settlements.sql`](supabase/migrations/20261229000000_net_settlements.sql)
+   (fitur bayar bersih). Jalankan semua file migration sesuai urutan nama file.
 3. Buka **Authentication â†’ URL Configuration**:
    - *Site URL*: `http://localhost:3000`
    - *Redirect URLs*: tambahkan `http://localhost:3000/auth/callback`

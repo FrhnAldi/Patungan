@@ -192,6 +192,7 @@ export default async function TransactionDetailPage({ params }: PageProps<"/tran
                 <div className="flex justify-end">
                   <SettlementActions
                     settlementId={mySettlement.id}
+                    netId={mySettlement.net_id}
                     status={mySettlement.status}
                     role="debtor"
                     amount={Number(mySettlement.amount)}
@@ -334,6 +335,7 @@ export default async function TransactionDetailPage({ params }: PageProps<"/tran
                         <div className="mt-2 flex justify-end">
                           <SettlementActions
                             settlementId={st.id}
+                            netId={st.net_id}
                             status={st.status}
                             role="payer"
                             amount={Number(st.amount)}

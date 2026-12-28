@@ -96,3 +96,66 @@ export async function updateSettlementAction(
   revalidatePath("/events/[eventId]", "page");
   return { ok: true, message: MESSAGES[op] };
 }
+
+export type NetOp = "report" | "confirm" | "reject" | "cancel";
+
+/**
+ * Bayar bersih (saling potong) dalam satu kegiatan.
+ * - report: pihak yang utangnya lebih besar melapor sudah transfer selisihnya.
+ * - confirm / reject: penerima selisih mengonfirmasi atau menolak.
+ * - cancel: pelapor membatalkan sebelum dikonfirmasi.
+ * Nominal dihitung ulang di database; klien hanya mengirim ID.
+ */
+export async function netSettlementAction(
+  op: NetOp,
+  args: { eventId: string; counterpartId?: string; netId?: string; note?: string },
+): Promise<SimpleResult> {
+  await requireUser();
+  const eventId = uuidSchema.safeParse(args.eventId);
+  if (!eventId.success) return { error: "Data tidak valid." };
+  const note = (args.note ?? "").trim().slice(0, 300) || null;
+  const supabase = await createClient();
+
+  let message: string;
+  if (op === "report") {
+    const counterpart = uuidSchema.safeParse(args.counterpartId);
+    if (!counterpart.success) return { error: "Data tidak valid." };
+    const { error } = await supabase.rpc("report_net_settlement", {
+      p_event_id: eventId.data,
+      p_counterpart: counterpart.data,
+      p_note: note,
+    });
+    if (error) return { error: error.message };
+    message = "Bayar bersih dilaporkan. Menunggu konfirmasi penerima.";
+  } else {
+    const netId = uuidSchema.safeParse(args.netId);
+    if (!netId.success) return { error: "Data tidak valid." };
+    if (op === "confirm") {
+      const { data, error } = await supabase.rpc("confirm_net_settlement", { p_net_id: netId.data, p_note: note });
+      if (error) return { error: error.message };
+      if (data === "cancelled") {
+        revalidateSettlementPages();
+        return { error: "Transaksi terkait berubah sejak dilaporkan, jadi bayar bersih dibatalkan. Hitung ulang dari halaman ini." };
+      }
+      message = "Bayar bersih dikonfirmasi. Semua tagihan terkait sudah lunas.";
+    } else if (op === "reject") {
+      const { error } = await supabase.rpc("reject_net_settlement", { p_net_id: netId.data, p_note: note });
+      if (error) return { error: error.message };
+      message = "Bayar bersih ditolak. Tagihan dibuka kembali.";
+    } else {
+      const { error } = await supabase.rpc("cancel_net_settlement", { p_net_id: netId.data });
+      if (error) return { error: error.message };
+      message = "Bayar bersih dibatalkan.";
+    }
+  }
+
+  revalidateSettlementPages();
+  return { ok: true, message };
+}
+
+function revalidateSettlementPages() {
+  revalidatePath("/settlements");
+  revalidatePath("/dashboard");
+  revalidatePath("/transactions/[transactionId]", "page");
+  revalidatePath("/events/[eventId]", "page");
+}

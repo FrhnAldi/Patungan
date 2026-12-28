@@ -72,6 +72,7 @@ beforeAll(async () => {
   await db.exec(readFileSync(join(ROOT, "tests/integration/supabase-stub.sql"), "utf8"));
   await db.exec(readFileSync(join(ROOT, "supabase/migrations/20261228000000_init.sql"), "utf8"));
   await db.exec(readFileSync(join(ROOT, "supabase/migrations/20261228000100_grants.sql"), "utf8"));
+  await db.exec(readFileSync(join(ROOT, "supabase/migrations/20261229000000_net_settlements.sql"), "utf8"));
   // Di Supabase, hak storage sudah diatur platform; di stub perlu diberikan manual.
   await db.exec(`grant select, insert, update, delete on storage.objects to authenticated;`);
   for (const [id, name] of [
@@ -416,5 +417,171 @@ describe("storage QRIS", () => {
     const seenByX = await as(X, (tx) => scalar<number>(tx, `select count(*)::int from storage.objects`));
     expect(seenByB).toBe(1);
     expect(seenByX).toBe(0);
+  });
+});
+
+describe("bayar bersih (saling potong)", () => {
+  let netEvent: string;
+  let restoTx: string; // dibayar Andi; Budi berutang 35.000
+  let cafeTx: string; // dibayar Budi; Andi berutang 15.000
+
+  const one = (payer: string, debtor: string, price: number, title: string) =>
+    draft(netEvent, {
+      title,
+      payerUserId: payer,
+      items: [{ ...emptyItem([debtor]), name: title, unitPrice: price }],
+      adjustments: [],
+    });
+
+  const statuses = (uid: string) =>
+    as(uid, async (tx) =>
+      (
+        await tx.query<{ debtor_user_id: string; status: string; net_id: string | null }>(
+          `select s.debtor_user_id, s.status, s.net_id from public.settlements s
+           join public.transactions t on t.id = s.transaction_id
+           where t.event_id = $1 order by s.debtor_user_id`,
+          [netEvent],
+        )
+      ).rows,
+    );
+
+  beforeAll(async () => {
+    netEvent = await as(A, (tx) =>
+      scalar<string>(
+        tx,
+        `insert into public.events (group_id, title, created_by) values ($1, 'Resto lalu kafe', $2) returning id`,
+        [groupId, A],
+      ),
+    );
+    restoTx = await as(A, (tx) =>
+      scalar<string>(tx, `select public.save_transaction($1::jsonb)`, [
+        JSON.stringify(payload(one(A, B, 35_000, "Restoran X"), "finalized").payload),
+      ]),
+    );
+    cafeTx = await as(B, (tx) =>
+      scalar<string>(tx, `select public.save_transaction($1::jsonb)`, [
+        JSON.stringify(payload(one(B, A, 15_000, "Cafe X"), "finalized").payload),
+      ]),
+    );
+  });
+
+  it("hanya pihak dengan utang lebih besar yang melapor; orang lain ditolak", async () => {
+    await expect(
+      as(A, (tx) => tx.query(`select public.report_net_settlement($1, $2)`, [netEvent, B])),
+    ).rejects.toThrow(/lebih kecil/);
+    await expect(
+      as(C, (tx) => tx.query(`select public.report_net_settlement($1, $2)`, [netEvent, A])),
+    ).rejects.toThrow(/Tidak ada tagihan/);
+    await expect(
+      as(X, (tx) => tx.query(`select public.report_net_settlement($1, $2)`, [netEvent, A])),
+    ).rejects.toThrow(/tidak ditemukan/);
+  });
+
+  it("Budi bayar bersih 20.000; ditolak membuka kembali semua tagihan", async () => {
+    const netId = await as(B, (tx) =>
+      scalar<string>(tx, `select public.report_net_settlement($1, $2, 'via BCA')`, [netEvent, A]),
+    );
+    const net = await as(A, async (tx) =>
+      (
+        await tx.query<{ gross: number; off: number; net: number }>(
+          `select gross_amount::int as gross, offset_amount::int as off, net_amount::int as net
+           from public.net_settlements where id = $1`,
+          [netId],
+        )
+      ).rows[0],
+    );
+    expect(net).toEqual({ gross: 35_000, off: 15_000, net: 20_000 });
+    expect((await statuses(A)).map((r) => [r.status, r.net_id])).toEqual([
+      ["reported", netId],
+      ["reported", netId],
+    ]);
+
+    // Tagihan yang sedang dibayar bersih tidak bisa dikonfirmasi satu per satu.
+    const sBA = await as(A, (tx) =>
+      scalar<string>(tx, `select id from public.settlements where transaction_id = $1`, [restoTx]),
+    );
+    await expect(as(A, (tx) => tx.query(`select public.confirm_settlement($1)`, [sBA]))).rejects.toThrow(
+      /bayar bersih/,
+    );
+    // Hanya penerima selisih (Andi) yang boleh mengonfirmasi.
+    await expect(as(B, (tx) => tx.query(`select public.confirm_net_settlement($1)`, [netId]))).rejects.toThrow(
+      /Hanya penerima/,
+    );
+    await expect(as(C, (tx) => tx.query(`select public.reject_net_settlement($1)`, [netId]))).rejects.toThrow(
+      /Hanya penerima/,
+    );
+
+    await as(A, (tx) => tx.query(`select public.reject_net_settlement($1, 'Belum masuk')`, [netId]));
+    const after = await statuses(A);
+    expect(after.find((r) => r.debtor_user_id === B)).toMatchObject({ status: "rejected", net_id: null });
+    expect(after.find((r) => r.debtor_user_id === A)).toMatchObject({ status: "unpaid", net_id: null });
+  });
+
+  it("dikonfirmasi: kedua tagihan (35.000 dan 15.000) lunas sekaligus, tercatat di audit", async () => {
+    const netId = await as(B, (tx) => scalar<string>(tx, `select public.report_net_settlement($1, $2)`, [netEvent, A]));
+    // Tidak boleh ada dua laporan menunggu untuk pasangan yang sama.
+    await expect(
+      as(B, (tx) => tx.query(`select public.report_net_settlement($1, $2)`, [netEvent, A])),
+    ).rejects.toThrow(/Tidak ada tagihan/);
+
+    const result = await as(A, (tx) => scalar<string>(tx, `select public.confirm_net_settlement($1)`, [netId]));
+    expect(result).toBe("confirmed");
+    expect((await statuses(B)).map((r) => r.status)).toEqual(["confirmed", "confirmed"]);
+
+    const logs = await as(A, (tx) =>
+      scalar<number>(
+        tx,
+        `select count(*)::int from public.settlement_events
+         where transaction_id = any($1::uuid[]) and new_status = 'confirmed'`,
+        [[restoTx, cafeTx]],
+      ),
+    );
+    expect(logs).toBe(2);
+  });
+
+  it("transaksi berubah sebelum dikonfirmasi: bayar bersih dibatalkan, tagihan dibuka kembali", async () => {
+    // Buka kembali kedua tagihan lalu laporkan bayar bersih baru.
+    const ids = await as(A, async (tx) =>
+      (
+        await tx.query<{ id: string; payer_user_id: string }>(
+          `select id, payer_user_id from public.settlements where transaction_id = any($1::uuid[])`,
+          [[restoTx, cafeTx]],
+        )
+      ).rows,
+    );
+    for (const s of ids) {
+      await as(s.payer_user_id, (tx) => tx.query(`select public.reopen_settlement($1)`, [s.id]));
+    }
+    const netId = await as(B, (tx) => scalar<string>(tx, `select public.report_net_settlement($1, $2)`, [netEvent, A]));
+
+    // Andi mengubah harga resto menjadi 40.000.
+    const edited = { ...one(A, B, 40_000, "Restoran X"), id: restoTx };
+    await as(A, (tx) =>
+      tx.query(`select public.save_transaction($1::jsonb)`, [JSON.stringify(payload(edited, "finalized").payload)]),
+    );
+
+    const result = await as(A, (tx) => scalar<string>(tx, `select public.confirm_net_settlement($1)`, [netId]));
+    expect(result).toBe("cancelled");
+    expect((await statuses(A)).map((r) => [r.status, r.net_id])).toEqual([
+      ["unpaid", null],
+      ["unpaid", null],
+    ]);
+
+    // Hitung ulang: sekarang Budi cukup transfer 25.000.
+    const again = await as(B, (tx) => scalar<string>(tx, `select public.report_net_settlement($1, $2)`, [netEvent, A]));
+    const net = await as(A, (tx) =>
+      scalar<number>(tx, `select net_amount::int from public.net_settlements where id = $1`, [again]),
+    );
+    expect(net).toBe(25_000);
+    // Pelapor boleh membatalkan sebelum dikonfirmasi.
+    await as(B, (tx) => tx.query(`select public.cancel_net_settlement($1)`, [again]));
+    expect((await statuses(B)).map((r) => r.status)).toEqual(["unpaid", "unpaid"]);
+  });
+
+  it("orang luar kelompok tidak bisa melihat bayar bersih", async () => {
+    const seen = await as(X, (tx) => scalar<number>(tx, `select count(*)::int from public.net_settlements`));
+    expect(seen).toBe(0);
+    const seenByC = await as(C, (tx) => scalar<number>(tx, `select count(*)::int from public.net_settlements`));
+    expect(seenByC).toBeGreaterThan(0);
   });
 });

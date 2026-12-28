@@ -133,8 +133,25 @@ export interface SettlementRow {
   reported_at: string | null;
   confirmed_at: string | null;
   note: string | null;
+  net_id: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export type NetSettlementStatus = "reported" | "confirmed" | "rejected" | "cancelled";
+
+export interface NetSettlementRow {
+  id: string;
+  event_id: string;
+  from_user_id: string;
+  to_user_id: string;
+  gross_amount: number;
+  offset_amount: number;
+  net_amount: number;
+  status: NetSettlementStatus;
+  note: string | null;
+  created_at: string;
+  decided_at: string | null;
 }
 
 export interface SettlementEventRow {

@@ -6,6 +6,7 @@ import type {
   EventRow,
   Group,
   GroupRole,
+  NetSettlementRow,
   PaymentMethod,
   Profile,
   SettlementRow,
@@ -171,6 +172,23 @@ export async function getSettlementsForTransactions(transactionIds: string[]): P
     .order("created_at", { ascending: true });
   if (error) throw dbError(error);
   return (data ?? []) as SettlementRow[];
+}
+
+/** Riwayat bayar bersih (saling potong) dalam satu kegiatan, terbaru dulu. */
+export async function getNetSettlements(eventId: string): Promise<NetSettlementRow[]> {
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("net_settlements")
+    .select("*")
+    .eq("event_id", eventId)
+    .order("created_at", { ascending: false });
+  if (error) throw dbError(error);
+  return ((data ?? []) as NetSettlementRow[]).map((n) => ({
+    ...n,
+    gross_amount: Number(n.gross_amount),
+    offset_amount: Number(n.offset_amount),
+    net_amount: Number(n.net_amount),
+  }));
 }
 
 export interface SettlementWithContext extends SettlementRow {

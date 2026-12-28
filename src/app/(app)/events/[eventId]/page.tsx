@@ -9,16 +9,21 @@ import { Badge, StatusBadge } from "@/components/ui/badge";
 import { LinkButton } from "@/components/ui/button";
 import { Card, SectionTitle } from "@/components/ui/card";
 import { EmptyState, Money, PageHeader } from "@/components/ui/misc";
-import { groupByPayer } from "@/lib/calculations/settlements";
+import { NetPairCard, PendingNetCard } from "@/components/settlements/net-settlement";
+import { PaymentMethodCard } from "@/components/settlements/payment-method-card";
+import { groupByPayer, netPairs } from "@/lib/calculations/settlements";
 import {
   getEvent,
   getEventTransactions,
   getGroup,
   getGroupMembers,
+  getNetSettlements,
+  getPaymentMethodsForUsers,
   getProfiles,
+  getQrisUrls,
   getSettlementsForTransactions,
 } from "@/lib/data/queries";
-import { formatDate } from "@/lib/formatters";
+import { formatDate, formatRupiah } from "@/lib/formatters";
 import { createClient, requireUser } from "@/lib/supabase/server";
 import { cn } from "@/lib/utils";
 import { uuidSchema } from "@/lib/validations";
@@ -43,7 +48,7 @@ export default async function EventDetailPage({ params }: PageProps<"/events/[ev
     getEventTransactions(eventId),
   ]);
   const txIds = transactions.map((t) => t.id);
-  const settlements = await getSettlementsForTransactions(txIds);
+  const [settlements, nets] = await Promise.all([getSettlementsForTransactions(txIds), getNetSettlements(eventId)]);
 
   const supabase = await createClient();
   const { data: myShares } = txIds.length
@@ -73,6 +78,29 @@ export default async function EventDetailPage({ params }: PageProps<"/events/[ev
       amount: Number(s.amount),
     })),
   );
+
+  // Bayar bersih: pasangan yang saling berutang di kegiatan ini.
+  const pairs = netPairs(
+    settlements.map((s) => ({
+      transactionId: s.transaction_id,
+      payerUserId: s.payer_user_id,
+      debtorUserId: s.debtor_user_id,
+      amount: Number(s.amount),
+      status: s.status,
+      netId: s.net_id,
+    })),
+  );
+  const pendingNets = nets.filter((n) => n.status === "reported");
+  const doneNets = nets.filter((n) => n.status === "confirmed").slice(0, 5);
+  // Rekening penerima selisih, hanya untuk pasangan yang perlu ditransfer oleh pengguna ini.
+  const payToIds = pairs.filter((p) => p.fromUserId === user.id && p.net > 0).map((p) => p.toUserId);
+  const payToMethods = await getPaymentMethodsForUsers(payToIds);
+  const defaultMethod = new Map<string, (typeof payToMethods)[number]>();
+  for (const m of payToMethods) if (!defaultMethod.has(m.user_id)) defaultMethod.set(m.user_id, m);
+  const qris = await getQrisUrls(
+    [...defaultMethod.values()].map((m) => m.qris_image_path ?? "").filter(Boolean),
+  );
+  const party = (id: string) => ({ id, name: name(id) });
 
   const isOwner = members.some((m) => m.user_id === user.id && m.role === "owner");
   const canDelete = isOwner || event.created_by === user.id;
@@ -133,6 +161,65 @@ export default async function EventDetailPage({ params }: PageProps<"/events/[ev
           </div>
         </Card>
       </section>
+
+      {pairs.length > 0 || pendingNets.length > 0 ? (
+        <section className="mb-8" aria-labelledby="net-title">
+          <SectionTitle>
+            <span id="net-title">Bayar bersih</span>
+          </SectionTitle>
+          <p className="-mt-1 mb-3 max-w-prose text-[13px] text-muted">
+            Kalau dua orang saling berutang di kegiatan ini, utang yang lebih kecil dipotong dari yang lebih besar, jadi
+            cukup satu kali transfer. Tagihan per transaksi tetap bisa dibayar satu per satu.
+          </p>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {pendingNets.map((n) => (
+              <PendingNetCard
+                key={n.id}
+                netId={n.id}
+                note={n.note}
+                eventId={eventId}
+                viewerId={user.id}
+                from={party(n.from_user_id)}
+                to={party(n.to_user_id)}
+                gross={n.gross_amount}
+                offset={n.offset_amount}
+                net={n.net_amount}
+              />
+            ))}
+            {pairs.map((p) => {
+              const m = defaultMethod.get(p.toUserId);
+              return (
+                <NetPairCard
+                  key={`${p.fromUserId}-${p.toUserId}`}
+                  eventId={eventId}
+                  viewerId={user.id}
+                  from={party(p.fromUserId)}
+                  to={party(p.toUserId)}
+                  gross={p.gross}
+                  offset={p.offset}
+                  net={p.net}
+                  even={p.even}
+                  method={
+                    p.fromUserId === user.id && p.net > 0 ? (
+                      m ? (
+                        <PaymentMethodCard
+                          method={m}
+                          qrisUrl={m.qris_image_path ? qris.get(m.qris_image_path) : undefined}
+                          compact
+                        />
+                      ) : (
+                        <p className="rounded-md border border-dashed border-line p-3 text-[13px] text-muted">
+                          {name(p.toUserId)} belum menambahkan rekening atau QRIS. Tanyakan langsung tujuan transfernya.
+                        </p>
+                      )
+                    ) : undefined
+                  }
+                />
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
 
       <div className="grid gap-8 lg:grid-cols-[1.15fr_1fr]">
         <section>
@@ -211,7 +298,10 @@ export default async function EventDetailPage({ params }: PageProps<"/events/[ev
                             <ArrowRight className="size-3.5 text-muted" aria-hidden />
                             <Money amount={l.amount} />
                           </div>
-                          <div className="truncate text-xs text-muted">{txTitle.get(l.transaction_id)}</div>
+                          <div className="truncate text-xs text-muted">
+                            {txTitle.get(l.transaction_id)}
+                            {l.net_id ? " · lewat bayar bersih" : ""}
+                          </div>
                         </div>
                         <StatusBadge status={l.status} />
                       </li>
@@ -221,6 +311,22 @@ export default async function EventDetailPage({ params }: PageProps<"/events/[ev
               ))}
             </div>
           )}
+          {doneNets.length > 0 ? (
+            <div className="mt-6">
+              <h3 className="mb-2 text-[13px] font-medium text-muted">Riwayat bayar bersih</h3>
+              <ul className="divide-y divide-line rounded-lg border border-line bg-white text-[13px]">
+                {doneNets.map((n) => (
+                  <li key={n.id} className="flex items-center justify-between gap-3 px-4 py-2.5">
+                    <span className="min-w-0 truncate">
+                      {name(n.from_user_id)} → {name(n.to_user_id)}
+                      <span className="text-muted"> · dipotong {formatRupiah(n.offset_amount)}</span>
+                    </span>
+                    <span className="tabular shrink-0 font-medium">{formatRupiah(n.net_amount)}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
         </section>
       </div>
     </div>

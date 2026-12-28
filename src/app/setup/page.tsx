@@ -7,7 +7,7 @@ export const metadata: Metadata = { title: "Setup" };
 
 const STEPS = [
   "Buat project gratis di supabase.com.",
-  "Buka SQL Editor, lalu jalankan supabase/migrations/20261228000000_init.sql, kemudian 20261228000100_grants.sql.",
+  "Buka SQL Editor, lalu jalankan semua file di supabase/migrations sesuai urutan nama (init, grants, net_settlements).",
   "Di Authentication → Sign In / Providers, nyalakan \"Allow anonymous sign-ins\" (mode tanpa login).",
   "Salin Project URL dan anon/publishable key dari Project Settings → API.",
   "Buat file .env.local di root proyek (lihat .env.example) dan isi kedua nilai tersebut.",

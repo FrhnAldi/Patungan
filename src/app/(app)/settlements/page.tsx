@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { ArrowDownLeft, ArrowUpRight, CheckCircle2 } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, CheckCircle2, ChevronRight } from "lucide-react";
 import { PaymentMethodCard } from "@/components/settlements/payment-method-card";
 import { SettlementActions } from "@/components/settlements/settlement-actions";
 import { Avatar } from "@/components/ui/avatar";
@@ -14,7 +14,8 @@ import {
   getQrisUrls,
   type SettlementWithContext,
 } from "@/lib/data/queries";
-import { formatDate } from "@/lib/formatters";
+import { netPairs } from "@/lib/calculations/settlements";
+import { formatDate, formatRupiah } from "@/lib/formatters";
 import { requireUser } from "@/lib/supabase/server";
 import { cn } from "@/lib/utils";
 import type { PaymentMethod } from "@/types/db";
@@ -53,6 +54,22 @@ export default async function SettlementsPage({ searchParams }: PageProps<"/sett
   const qrisPaths = [...methods.values()].map((m) => m.qris_image_path).filter((p): p is string => Boolean(p));
   const qris = tab === "pay" ? await getQrisUrls(qrisPaths) : new Map<string, string>();
 
+  // Petunjuk bayar bersih: per kegiatan, orang yang saling berutang denganmu.
+  const byEvent = new Map<string, SettlementWithContext[]>();
+  for (const s of open) byEvent.set(s.event_id, [...(byEvent.get(s.event_id) ?? []), s]);
+  const netHints = [...byEvent.entries()].flatMap(([eventId, lines]) =>
+    netPairs(
+      lines.map((l) => ({
+        transactionId: l.transaction_id,
+        payerUserId: l.payer_user_id,
+        debtorUserId: l.debtor_user_id,
+        amount: Number(l.amount),
+        status: l.status,
+        netId: l.net_id,
+      })),
+    ).map((p) => ({ ...p, eventId, eventTitle: lines[0]?.event_title ?? "" })),
+  );
+
   const sum = (l: SettlementWithContext[]) => l.reduce((a, s) => a + Number(s.amount), 0);
 
   const tabs: { id: Tab; label: string; count: number; total: number; icon: typeof ArrowUpRight }[] = [
@@ -64,6 +81,36 @@ export default async function SettlementsPage({ searchParams }: PageProps<"/sett
   return (
     <div>
       <PageHeader title="Tagihan" subtitle="Siapa harus transfer ke siapa, dikelompokkan per orang." />
+
+      {netHints.length > 0 && tab !== "done" ? (
+        <ul className="mb-6 divide-y divide-line rounded-lg border border-line bg-white">
+          {netHints.map((h) => {
+            const other = h.fromUserId === user.id ? h.toUserId : h.fromUserId;
+            const text =
+              h.net === 0
+                ? `Kamu dan ${name(other)} saling impas`
+                : h.fromUserId === user.id
+                  ? `Cukup transfer ${formatRupiah(h.net)} ke ${name(other)}`
+                  : `${name(other)} cukup transfer ${formatRupiah(h.net)} ke kamu`;
+            return (
+              <li key={`${h.eventId}-${other}`}>
+                <Link
+                  href={`/events/${h.eventId}`}
+                  className="flex items-center gap-3 px-4 py-3 transition-colors hover:bg-canvas/70"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm font-medium">Bayar bersih: {text}</div>
+                    <div className="truncate text-xs text-muted">
+                      {h.eventTitle} · utang {formatRupiah(h.gross)} dipotong {formatRupiah(h.offset)}
+                    </div>
+                  </div>
+                  <ChevronRight className="size-4 shrink-0 text-muted" aria-hidden />
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
 
       <nav aria-label="Jenis tagihan" className="mb-6 grid grid-cols-3 gap-2">
         {tabs.map((t) => {
@@ -135,6 +182,7 @@ export default async function SettlementsPage({ searchParams }: PageProps<"/sett
                           <div className="flex w-full justify-end">
                             <SettlementActions
                               settlementId={l.id}
+                              netId={l.net_id}
                               status={l.status}
                               role="debtor"
                               amount={Number(l.amount)}
@@ -201,6 +249,7 @@ export default async function SettlementsPage({ searchParams }: PageProps<"/sett
                       <div className="flex w-full justify-end">
                         <SettlementActions
                           settlementId={l.id}
+                              netId={l.net_id}
                           status={l.status}
                           role="payer"
                           amount={Number(l.amount)}

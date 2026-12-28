@@ -23,9 +23,12 @@ export function SettlementActions({
   amount,
   counterpartName,
   size = "md",
+  netId,
 }: {
   settlementId: string;
   status: SettlementStatus;
+  /** Diisi jika tagihan ini termasuk bayar bersih (saling potong). */
+  netId?: string | null;
   role: "debtor" | "payer";
   amount: number;
   counterpartName: string;
@@ -56,6 +59,11 @@ export function SettlementActions({
 
   const btnSize = size === "sm" ? "sm" : "md";
   let buttons: ReactNode = null;
+
+  // Sedang diproses lewat bayar bersih: aksinya ada di halaman kegiatan.
+  if (netId && status === "reported") {
+    return <span className="text-[13px] text-muted">Diproses lewat bayar bersih di halaman kegiatan</span>;
+  }
 
   if (role === "debtor" && (status === "unpaid" || status === "rejected")) {
     buttons = (
